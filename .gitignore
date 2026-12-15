@@ -8,6 +8,9 @@ desktop.ini
 .vscode/
 .idea/
 
+# 编辑器 / IDE 生成物
+.trae-html-share-packages/
+
 # 日志与临时文件
 *.log
 *.tmp
