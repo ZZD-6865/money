@@ -1,0 +1,10 @@
+{
+  "name": "zz-savings",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "zz省钱助手 · 纯前端记账小工具",
+  "scripts": {
+    "test": "node --test tests/calc.test.js"
+  }
+}

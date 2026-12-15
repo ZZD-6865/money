@@ -1,0 +1,273 @@
+// calc.js —— 纯计算模块
+// 约定：不碰 DOM、不碰 localStorage，所有金额均为「分」整数，便于单元测试
+// 数据结构：{ settings, entries, monthSnapshots }
+
+export const RECENT_DAYS = 7;      // 预测使用的近 N 天窗口
+export const WEIGHT_NAIVE = 0.6;   // 全月日均权重
+export const WEIGHT_RECENT = 0.4;  // 近 7 天日均权重
+export const MIN_DAYS_FOR_WEIGHT = 5; // 少于该天数时退化为线性外推
+export const BAND_LOW_FACTOR = 1.2;   // 保守档：支出放大 20%
+export const BAND_HIGH_FACTOR = 0.85; // 乐观档：支出收缩 15%
+
+/* ---------------- 日期工具 ---------------- */
+
+export function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+/** Date → "YYYY-MM-DD"（本地时区，不用 UTC） */
+export function toDateStr(date) {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+
+export function todayStr(now = new Date()) {
+  return toDateStr(now);
+}
+
+/** Date → "YYYY-MM" */
+export function monthKeyOfDate(date) {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}`;
+}
+
+export function nowMonthKey(now = new Date()) {
+  return monthKeyOfDate(now);
+}
+
+/** "YYYY-MM-DD" → "YYYY-MM" */
+export function monthKeyOf(dateStr) {
+  return String(dateStr || '').slice(0, 7);
+}
+
+export function daysInMonth(monthKey) {
+  const [y, m] = monthKey.split('-').map(Number);
+  return new Date(y, m, 0).getDate();
+}
+
+export function shiftMonth(monthKey, delta) {
+  const [y, m] = monthKey.split('-').map(Number);
+  const d = new Date(y, m - 1 + delta, 1);
+  return monthKeyOfDate(d);
+}
+
+export function nextMonth(monthKey) {
+  return shiftMonth(monthKey, 1);
+}
+
+export function prevMonth(monthKey) {
+  return shiftMonth(monthKey, -1);
+}
+
+export function monthLabel(monthKey) {
+  const [y, m] = monthKey.split('-').map(Number);
+  return `${y}年${m}月`;
+}
+
+export function shortMonthLabel(monthKey) {
+  const [y, m] = monthKey.split('-').map(Number);
+  return `${y}-${pad2(m)}`;
+}
+
+export function dayOfMonth(dateStr) {
+  return Number(String(dateStr).slice(8, 10));
+}
+
+export function dateInMonth(monthKey, day) {
+  return `${monthKey}-${pad2(day)}`;
+}
+
+/** 当月已过天数：过去的月份 = 全月，未来的月份 = 1，当月 = 今天几号 */
+export function elapsedDays(monthKey, today = todayStr()) {
+  const cur = monthKeyOf(today);
+  if (monthKey < cur) return daysInMonth(monthKey);
+  if (monthKey > cur) return 1;
+  return dayOfMonth(today);
+}
+
+/* ---------------- 明细聚合 ---------------- */
+
+export function entriesInMonth(entries, monthKey) {
+  return (entries || []).filter((e) => monthKeyOf(e.date) === monthKey);
+}
+
+export function entriesOnDate(entries, dateStr) {
+  return (entries || []).filter((e) => e.date === dateStr);
+}
+
+export function sumCents(list) {
+  return (list || []).reduce((sum, e) => sum + (Number(e.amountCents) || 0), 0);
+}
+
+/* ---------------- 额度（本月可花 A） ---------------- */
+
+/**
+ * 由设置推导当前额度：
+ *   cap    → A = 上限
+ *   budget → A = 月预算 − 省钱目标
+ *   income → A = 月收入 − 省钱目标
+ */
+export function derivedLimitCents(settings) {
+  const base = Number(settings?.monthlyBaseCents) || 0;
+  const target = Number(settings?.savingsTargetCents) || 0;
+  if (settings?.limitMode === 'cap') return base;
+  return base - target;
+}
+
+/** 某月实际生效的额度：优先用当月快照，否则用设置的推导值 */
+export function limitCentsFor(data, monthKey) {
+  const snap = data?.monthSnapshots?.[monthKey];
+  if (snap && Number.isFinite(Number(snap.limitCents))) return Number(snap.limitCents);
+  return derivedLimitCents(data?.settings);
+}
+
+/* ---------------- 结转链 ---------------- */
+
+/**
+ * 从起始月递归推到 uptoKey，返回 Map<月份, 月统计>
+ * 规则：
+ *   - 起始月的 carryIn = startBalanceCents（种子余额）
+ *   - 之后每月 carryIn = 上月最终结余（关闭结转时恒为 0）
+ *   - 手动覆盖：carryOverrides[月份] 直接替换该月 carryIn，链条以它为新起点
+ */
+export function monthChain(data, uptoKey) {
+  const result = new Map();
+  const settings = data?.settings || {};
+  const startKey = settings.startMonth || uptoKey;
+  if (!uptoKey || uptoKey < startKey) return result;
+
+  const carryEnabled = settings.carryOver?.enabled !== false;
+  const allowNegative = settings.carryOver?.allowNegative !== false;
+  const overrides = settings.carryOverrides || {};
+  const seed = Number(settings.startBalanceCents) || 0;
+
+  let key = startKey;
+  let prevBalance = 0;
+  let guard = 0;
+
+  while (key <= uptoKey && guard < 1200) {
+    guard += 1;
+    let carryInCents;
+    let overridden = false;
+
+    if (key === startKey) {
+      carryInCents = seed;
+    } else if (carryEnabled && overrides[key] !== undefined && overrides[key] !== null) {
+      carryInCents = Number(overrides[key]) || 0;
+      overridden = true;
+    } else {
+      carryInCents = carryEnabled ? prevBalance : 0;
+    }
+
+    const limitCents = limitCentsFor(data, key);
+    const spentCents = sumCents(entriesInMonth(data.entries, key));
+    const balanceCents = carryInCents + limitCents - spentCents;
+
+    result.set(key, { key, carryInCents, limitCents, spentCents, balanceCents, overridden });
+    // 结转值向下传递；关闭「负结转」时，超支按 0 往下传（当月账面仍显示真实结余）
+    prevBalance = carryEnabled && !allowNegative ? Math.max(0, balanceCents) : balanceCents;
+    key = nextMonth(key);
+  }
+
+  return result;
+}
+
+/** 单月统计（起始月之前的月份、或数据缺失时给出安全兜底） */
+export function monthStats(data, monthKey) {
+  const chain = monthChain(data, monthKey);
+  const hit = chain.get(monthKey);
+  if (hit) return hit;
+  const limitCents = limitCentsFor(data, monthKey);
+  const spentCents = sumCents(entriesInMonth(data.entries, monthKey));
+  return {
+    key: monthKey,
+    carryInCents: 0,
+    limitCents,
+    spentCents,
+    balanceCents: limitCents - spentCents,
+    overridden: false,
+  };
+}
+
+/** 起始月 → uptoKey 逐月统计（升序数组） */
+export function monthHistory(data, uptoKey) {
+  return Array.from(monthChain(data, uptoKey).values());
+}
+
+/* ---------------- 预测 ---------------- */
+
+/**
+ * 加权线性外推
+ *   naive  = 本月已花 / 已过天数
+ *   recent = 近 7 天（含今天）日均
+ *   daily  = 0.6 * naive + 0.4 * recent   （已过天数 < 5 时只用 naive）
+ */
+export function forecast(data, monthKey, today = todayStr()) {
+  const D = daysInMonth(monthKey);
+  const d = elapsedDays(monthKey, today);
+  const stats = monthStats(data, monthKey);
+  const S = stats.spentCents;
+
+  const monthEntries = entriesInMonth(data.entries, monthKey);
+  const daySums = new Map();
+  for (const e of monthEntries) {
+    daySums.set(e.date, (daySums.get(e.date) || 0) + (Number(e.amountCents) || 0));
+  }
+
+  const windowDays = Math.min(RECENT_DAYS, d);
+  let recentSum = 0;
+  for (let i = 0; i < windowDays; i += 1) {
+    const day = d - i;
+    if (day < 1) continue;
+    recentSum += daySums.get(dateInMonth(monthKey, day)) || 0;
+  }
+
+  const naiveDaily = d > 0 ? S / d : 0;
+  const recentDaily = windowDays > 0 ? recentSum / windowDays : 0;
+  const daily =
+    d < MIN_DAYS_FOR_WEIGHT
+      ? naiveDaily
+      : WEIGHT_NAIVE * naiveDaily + WEIGHT_RECENT * recentDaily;
+
+  const predictedSpend = daily * D;
+  const availableCents = stats.carryInCents + stats.limitCents;
+  const predictedBalance = availableCents - predictedSpend;
+  const remainingDays = Math.max(1, D - d + 1);
+  const dailyAllowance = (availableCents - S) / remainingDays;
+
+  return {
+    monthKey,
+    daysTotal: D,
+    daysElapsed: d,
+    remainingDays,
+    spentCents: S,
+    carryInCents: stats.carryInCents,
+    limitCents: stats.limitCents,
+    availableCents,
+    balanceCents: stats.balanceCents,
+    naiveDaily,
+    recentDaily,
+    daily,
+    predictedSpendCents: Math.round(predictedSpend),
+    predictedBalanceCents: Math.round(predictedBalance),
+    dailyAllowanceCents: Math.round(dailyAllowance),
+    band: {
+      low: Math.round(availableCents - predictedSpend * BAND_LOW_FACTOR),
+      mid: Math.round(predictedBalance),
+      high: Math.round(availableCents - predictedSpend * BAND_HIGH_FACTOR),
+    },
+    confidence: d < MIN_DAYS_FOR_WEIGHT ? 'low' : d < 10 ? 'mid' : 'high',
+  };
+}
+
+/** 当月逐日支出（用于柱状图），返回 [{day, cents}] */
+export function dailySeries(data, monthKey) {
+  const D = daysInMonth(monthKey);
+  const sums = new Map();
+  for (const e of entriesInMonth(data.entries, monthKey)) {
+    sums.set(e.date, (sums.get(e.date) || 0) + (Number(e.amountCents) || 0));
+  }
+  const list = [];
+  for (let day = 1; day <= D; day += 1) {
+    list.push({ day, cents: sums.get(dateInMonth(monthKey, day)) || 0 });
+  }
+  return list;
+}
