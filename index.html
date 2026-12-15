@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="theme-color" content="#f4f6f8" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0d1013" media="(prefers-color-scheme: dark)" />
+  <meta name="description" content="zz省钱助手：每天记一笔，看看本月到现在省下多少钱，月底大概还能省多少。" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="省钱助手" />
+  <title>zz省钱助手</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="assets/icons/icon.svg" />
+  <link rel="apple-touch-icon" href="assets/icons/icon-192.png" />
+  <link rel="stylesheet" href="assets/style.css" />
+</head>
+
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo" aria-hidden="true">¥</span>
+        <span class="brand-name">zz省钱助手</span>
+      </div>
+      <div class="topbar-date" id="topbar-date"></div>
+    </header>
+
+    <main id="view" class="view"></main>
+
+    <nav class="tabbar" role="tablist" aria-label="主导航">
+      <a class="tab" data-tab="today" href="#/today" role="tab">今日</a>
+      <a class="tab" data-tab="month" href="#/month" role="tab">本月</a>
+      <a class="tab" data-tab="settings" href="#/settings" role="tab">设置</a>
+    </nav>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+
+</html>
