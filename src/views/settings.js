@@ -4,7 +4,8 @@ import {
   exportData, exportFileName, getState, importData, resetAll, setCarryOverride, updateSettings,
 } from '../store.js';
 import {
-  dailyTargetCents, dayStats, daysInMonth, derivedLimitCents, monthLabel, monthStats, nowMonthKey, todayStr,
+  dailyTargetCents, derivedLimitCents, forecast, monthLabel, monthStats, nowMonthKey, plannedSaveCents,
+  todayStr,
 } from '../calc.js';
 import { fmtYuan, parseAmountToCents } from '../format.js';
 import { toast } from '../ui.js';
@@ -13,71 +14,65 @@ let pendingImportMode = 'merge';
 
 const DAILY_PRESETS = [20, 30, 50, 100];
 
-const MODE_META = {
-  cap: {
-    label: '支出上限',
-    baseLabel: '本月最多花多少（元）',
-    desc: '只填一个数，最省事。额度 = 上限。',
-  },
-  budget: {
-    label: '月预算',
-    baseLabel: '月预算（元）',
-    desc: '额度 = 月预算 − 省钱目标。',
-  },
-  income: {
-    label: '月收入',
-    baseLabel: '月收入（元）',
-    desc: '额度 = 月收入 − 省钱目标。收入只存在本机，不会上传。',
-  },
-};
-
 export function renderSettings(root) {
   const state = getState();
   const s = state.settings;
   const curMonth = nowMonthKey();
-  const limit = derivedLimitCents(s);
+  const today = todayStr();
+  const amount = derivedLimitCents(s);
+  const planned = Math.max(0, Number(s.plannedSpendCents) || 0);
+  const planSave = plannedSaveCents(s);
   const stats = monthStats(state, curMonth);
-  const modeMeta = MODE_META[s.limitMode] || MODE_META.cap;
+  const fc = forecast(state, curMonth, today);
   const override = s.carryOverrides?.[curMonth];
   const backupHint = backupStatusText(s.lastBackupAt);
 
-  const daily = s.daily || { enabled: false, mode: 'fixed', capCents: 0 };
-  const isPace = daily.mode === 'pace';
-  const daysCount = daysInMonth(curMonth);
-  const available = stats.carryInCents + stats.limitCents;
-  const paceSuggest = available > 0 ? Math.round(available / daysCount) : 0;
-  const dailyCap = dailyTargetCents(state, curMonth);
-  const today = todayStr();
-  const dayNow = dayStats(state, today, today);
+  const daily = s.daily || { enabled: false, mode: 'balance', capCents: 0 };
+  const isFixed = daily.mode === 'fixed';
+  const dailyCap = dailyTargetCents(state, curMonth, today);
+  const dailySuggest = fc.dailyAllowanceCents;
 
   root.innerHTML = `
     <div class="stack">
       <section class="card">
-        <h3 class="card-title"><span>本月可花额度</span><span>${fmtYuan(limit)}</span></h3>
-
-        <div class="segmented" id="mode-seg">
-          ${Object.entries(MODE_META).map(([key, meta]) => `
-            <button type="button" data-mode="${key}" aria-pressed="${s.limitMode === key}">${meta.label}</button>`).join('')}
-        </div>
-        <div class="field-desc" style="margin-top:8px;">${modeMeta.desc}</div>
+        <h3 class="card-title"><span>本月金额与计划</span><span>预计攒下 ${fmtYuan(planSave)}</span></h3>
 
         <div class="field">
-          <label class="field-label" for="base-input">${modeMeta.baseLabel}</label>
-          <input id="base-input" type="text" inputmode="decimal" placeholder="0.00" value="${yuanInput(s.monthlyBaseCents)}" />
-        </div>
-
-        <div class="field">
-          <label class="field-label" for="target-input">省钱目标（每月想存下多少）</label>
-          <input id="target-input" type="text" inputmode="decimal" placeholder="0.00" value="${yuanInput(s.savingsTargetCents)}" />
+          <label class="field-label" for="base-input">本月金额（元）</label>
+          <input id="base-input" type="text" inputmode="decimal" placeholder="0.00" value="${yuanInput(amount)}" />
           <div class="field-desc">
-            ${s.limitMode === 'cap'
-              ? '当前是「支出上限」模式，目标只作为达标参考线，不参与额度计算。'
-              : '额度计算时会扣掉这笔钱。'}
+            这个月到手多少钱（工资、生活费都算）。加上月结转后，本月一共能花
+            ${fmtYuan(stats.carryInCents + stats.limitCents)}。
           </div>
         </div>
 
-        <div class="field-desc">
-          修改额度会影响本月及以后月份，历史月份保持原样。
+        <div class="field">
+          <label class="field-label" for="planned-input">本月计划花销（元）</label>
+          <input id="planned-input" type="text" inputmode="decimal" placeholder="0.00" value="${yuanInput(planned)}" />
+          <div class="field-desc">打算这个月花掉多少。填完就直接算出预计攒下多少。</div>
+        </div>
+
+        <div class="overview-lines">
+          <div class="oline"><span>本月金额</span><span>${fmtYuan(amount)}</span></div>
+          <div class="oline"><span>上月结转</span><span>${signedMoney(stats.carryInCents)}</span></div>
+          <div class="oline"><span>计划花销</span><span>− ${fmtYuan(planned)}</span></div>
+          <div class="oline total">
+            <span>预计攒下</span>
+            <span class="${planSave >= 0 ? 'text-accent' : 'text-warn'}">${fmtYuan(planSave)}</span>
+          </div>
+        </div>
+
+        <div class="overview-lines" style="margin-top:10px;">
+          <div class="oline"><span>本月已花</span><span>− ${fmtYuan(stats.spentCents)}</span></div>
+          <div class="oline total">
+            <span>还剩 ${fc.remainingDays} 天，每天最多花</span>
+            <span class="${dailySuggest >= 0 ? 'text-accent' : 'text-warn'}">${fmtYuan(dailySuggest)}</span>
+          </div>
+        </div>
+
+        <div class="field-desc" style="margin-top:10px;">
+          预计攒下 = 本月金额 − 计划花销；每天最多花 =（上月结转 + 本月金额 − 已花）÷ 剩余天数。
+          改金额只影响本月及以后，历史月份保持原样。
         </div>
       </section>
 
@@ -98,34 +93,32 @@ export function renderSettings(root) {
         <div class="field">
           <span class="field-label">额度方式</span>
           <div class="segmented">
-            <button type="button" data-daily-mode="fixed" aria-pressed="${!isPace}">固定额度</button>
-            <button type="button" data-daily-mode="pace" aria-pressed="${isPace}">按月均摊</button>
+            <button type="button" data-daily-mode="balance" aria-pressed="${!isFixed}">按余额均摊</button>
+            <button type="button" data-daily-mode="fixed" aria-pressed="${isFixed}">固定额度</button>
           </div>
           <div class="field-desc">
-            ${isPace
-              ? `本月可用资金 ${fmtYuan(available)} ÷ ${daysCount} 天 ≈ ${fmtYuan(paceSuggest)} / 天，额度或天数变了会自动重算。`
-              : '每天都用同一个上限，简单直接。'}
+            ${isFixed
+              ? '每天都用同一个上限，简单直接。'
+              : `（结转 ${fmtYuan(stats.carryInCents)} + 本月金额 ${fmtYuan(amount)} − 已花 ${fmtYuan(stats.spentCents)}）÷ 剩余 ${fc.remainingDays} 天 ≈ ${fmtYuan(dailySuggest)} / 天，每天自动重算。`}
           </div>
         </div>
 
         <div class="field">
           <label class="field-label" for="daily-cap-input">每天最多花（元）</label>
           <input id="daily-cap-input" type="text" inputmode="decimal" placeholder="0.00"
-            value="${yuanInput(isPace ? dailyCap : daily.capCents)}"${isPace ? ' disabled' : ''} />
+            value="${yuanInput(isFixed ? daily.capCents : dailyCap)}"${isFixed ? '' : ' disabled'} />
           <div class="chips">
             ${DAILY_PRESETS.map((v) => `<button class="chip" type="button" data-daily-preset="${v}">¥${v}</button>`).join('')}
-            ${paceSuggest > 0
-              ? `<button class="chip" type="button" data-act="suggest-daily">按本月额度建议 ${fmtYuan(paceSuggest)}</button>`
+            ${dailySuggest > 0
+              ? `<button class="chip" type="button" data-act="suggest-daily">按剩余余额 ${fmtYuan(dailySuggest)}</button>`
               : ''}
           </div>
           <div class="field-desc">
             ${!daily.enabled
-              ? '点一个常用金额，会立刻开启每日额度。'
-              : dailyCap > 0
-                ? `今天已花 ${fmtYuan(dayNow.spentCents)}，${dayNow.over
-                  ? `超出 ${fmtYuan(dayNow.spentCents - dailyCap)}`
-                  : `还剩 ${fmtYuan(dayNow.remainingCents)}`}。`
-                : '再填一个金额（或点上面的建议值），每日额度才会生效。'}
+              ? '点一个常用金额，会立刻开启每日额度（并切换为固定额度）。'
+              : isFixed
+                ? '固定额度不随余额变化；想让它跟着余额自动调，选上面的「按余额均摊」。'
+                : '这个数字是根据余额和剩余天数算的，每天会自动变；想自己定就切到「固定额度」。'}
           </div>
         </div>
       </section>
@@ -212,7 +205,7 @@ export function renderSettings(root) {
 
   const wrap = root.firstElementChild;
   const baseEl = wrap.querySelector('#base-input');
-  const targetEl = wrap.querySelector('#target-input');
+  const plannedEl = wrap.querySelector('#planned-input');
   const startMonthEl = wrap.querySelector('#start-month-input');
   const startBalanceEl = wrap.querySelector('#start-balance-input');
   const overrideEl = wrap.querySelector('#override-input');
@@ -232,7 +225,7 @@ export function renderSettings(root) {
   };
 
   baseEl.addEventListener('change', () => applyNumber(baseEl.value, 'monthlyBaseCents'));
-  targetEl.addEventListener('change', () => applyNumber(targetEl.value, 'savingsTargetCents'));
+  plannedEl.addEventListener('change', () => applyNumber(plannedEl.value, 'plannedSpendCents'));
 
   startBalanceEl.addEventListener('change', () => {
     const cents = parseAmountToCents(startBalanceEl.value || '0');
@@ -265,12 +258,6 @@ export function renderSettings(root) {
   }
 
   wrap.addEventListener('click', (ev) => {
-    const modeBtn = ev.target.closest('[data-mode]');
-    if (modeBtn) {
-      updateSettings({ limitMode: modeBtn.dataset.mode }, { clearSnapshotsFrom: curMonth });
-      return;
-    }
-
     const dailyModeBtn = ev.target.closest('[data-daily-mode]');
     if (dailyModeBtn) {
       updateSettings({ daily: { mode: dailyModeBtn.dataset.dailyMode } });
@@ -291,16 +278,13 @@ export function renderSettings(root) {
         const cur = getState();
         const enabled = !cur.settings.daily.enabled;
         const patch = { enabled };
-        // 开启时若还没填金额，先按本月额度均摊填一个，避免开了却看不到效果
-        if (enabled && cur.settings.daily.mode !== 'pace' && Number(cur.settings.daily.capCents) <= 0) {
-          const month = nowMonthKey();
-          const monthNow = monthStats(cur, month);
-          const left = monthNow.carryInCents + monthNow.limitCents;
-          patch.capCents = left > 0 ? Math.round(left / daysInMonth(month)) : 0;
+        // 固定额度模式下还没填金额时，先用当前剩余余额的建议值兜底
+        if (enabled && cur.settings.daily.mode === 'fixed' && Number(cur.settings.daily.capCents) <= 0) {
+          patch.capCents = Math.max(0, forecast(cur, nowMonthKey(), todayStr()).dailyAllowanceCents);
         }
         updateSettings({ daily: patch });
         toast(enabled
-          ? (patch.capCents ? `每天最多花 ${fmtYuan(patch.capCents)}` : '每日花销额度已开启，再填个金额')
+          ? (patch.capCents ? `每天最多花 ${fmtYuan(patch.capCents)}` : '每日花销额度已开启')
           : '每日花销额度已关闭');
       } else if (toggle.dataset.toggle === 'carryEnabled') {
         updateSettings({ carryOver: { enabled: !getState().settings.carryOver.enabled } });
@@ -315,12 +299,9 @@ export function renderSettings(root) {
     const act = btn.dataset.act;
 
     if (act === 'suggest-daily') {
-      const month = nowMonthKey();
-      const monthNow = monthStats(getState(), month);
-      const left = monthNow.carryInCents + monthNow.limitCents;
-      const cents = left > 0 ? Math.round(left / daysInMonth(month)) : 0;
+      const cents = Math.max(0, forecast(getState(), nowMonthKey(), todayStr()).dailyAllowanceCents);
       if (cents <= 0) {
-        toast('先设置本月可花额度，再按额度均摊');
+        toast('先填本月金额，再按余额均摊');
         return;
       }
       updateSettings({ daily: { enabled: true, mode: 'fixed', capCents: cents } });
@@ -401,6 +382,11 @@ function downloadBackup() {
 function yuanInput(cents) {
   const value = Number(cents) || 0;
   return value === 0 ? '' : (value / 100).toFixed(2);
+}
+
+function signedMoney(cents) {
+  if (!cents) return fmtYuan(0);
+  return cents > 0 ? `+ ${fmtYuan(cents)}` : `− ${fmtYuan(Math.abs(cents))}`;
 }
 
 function backupStatusText(lastBackupAt) {

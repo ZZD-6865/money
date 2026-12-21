@@ -3,7 +3,7 @@
 import { getState } from '../store.js';
 import {
   dailyCompliance, dailySeries, dailyTargetCents, forecast, monthHistory, monthLabel, monthStats,
-  nowMonthKey, shiftMonth, todayStr,
+  nowMonthKey, plannedSaveCents, shiftMonth, todayStr,
 } from '../calc.js';
 import { fmtPercent, fmtYuan } from '../format.js';
 
@@ -22,9 +22,10 @@ export function renderMonth(root) {
   const isCurrent = viewMonth === curMonth;
   const isPast = viewMonth < curMonth;
   const available = stats.carryInCents + stats.limitCents;
-  const target = Number(state.settings.savingsTargetCents) || 0;
+  const planned = Math.max(0, Number(state.settings.plannedSpendCents) || 0);
+  const planSave = plannedSaveCents(state.settings);
   const limitMissing = stats.limitCents <= 0;
-  const dailyTarget = dailyTargetCents(state, viewMonth);
+  const dailyTarget = dailyTargetCents(state, viewMonth, today);
   const comp = dailyTarget > 0 ? dailyCompliance(state, viewMonth, today) : null;
 
   const timeRatio = fc.daysTotal > 0 ? fc.daysElapsed / fc.daysTotal : 0;
@@ -37,7 +38,7 @@ export function renderMonth(root) {
     : 0.5;
 
   const confidenceText = { low: '样本不足', mid: '参考', high: '较可靠' }[fc.confidence];
-  const targetDiff = target > 0 ? fc.predictedBalanceCents - target : null;
+  const targetDiff = planned > 0 ? fc.predictedBalanceCents - planSave : null;
 
   root.innerHTML = `
     <div class="stack">
@@ -49,7 +50,7 @@ export function renderMonth(root) {
 
       ${limitMissing ? `
         <div class="banner banner-info">
-          <span>本月还没有可花额度，先设置一下金额，页面才有对比基准。</span>
+          <span>本月还没有填金额，先填一下本月金额和计划花销，才有对比基准。</span>
           <a class="banner-btn" href="#/settings">去设置</a>
         </div>` : ''}
 
@@ -67,13 +68,22 @@ export function renderMonth(root) {
 
         <div class="overview-lines">
           <div class="oline"><span>上月结转</span><span>${signedMoney(stats.carryInCents)}</span></div>
-          <div class="oline"><span>本月额度</span><span>${signedMoney(stats.limitCents)}</span></div>
+          <div class="oline"><span>本月金额</span><span>${signedMoney(stats.limitCents)}</span></div>
           <div class="oline"><span>本月已花</span><span>${stats.spentCents === 0 ? fmtYuan(0) : `− ${fmtYuan(stats.spentCents)}`}</span></div>
           <div class="oline total">
             <span>当前账面还剩</span>
             <span class="${stats.balanceCents >= 0 ? 'text-accent' : 'text-warn'}">${fmtYuan(stats.balanceCents)}</span>
           </div>
         </div>
+
+        ${isCurrent && (planned > 0 || planSave !== 0) ? `
+          <div class="overview-lines" style="margin-top:10px;">
+            <div class="oline"><span>计划花销</span><span>${fmtYuan(planned)}</span></div>
+            <div class="oline total">
+              <span>按计划预计攒下</span>
+              <span class="${planSave >= 0 ? 'text-accent' : 'text-warn'}">${fmtYuan(planSave)}</span>
+            </div>
+          </div>` : ''}
 
         <div class="progress-row">
           <div class="progress-head"><span>时间进度</span><span>${fmtPercent(timeRatio)}（第 ${fc.daysElapsed}/${fc.daysTotal} 天）</span></div>
@@ -108,11 +118,11 @@ export function renderMonth(root) {
             按目前节奏（日均 ${fmtYuan(Math.round(fc.daily))}），预计全月花 ${fmtYuan(fc.predictedSpendCents)}，
             月底${fc.predictedBalanceCents >= 0 ? '能省下' : '会超支'} ${fmtYuan(Math.abs(fc.predictedBalanceCents))}。
           </div>
-          ${target > 0 && targetDiff !== null ? `
+          ${planned > 0 && targetDiff !== null ? `
             <div class="hint" style="margin-top:4px;">
               ${targetDiff >= 0
-                ? `比省钱目标 ${fmtYuan(target)} 多存 ${fmtYuan(targetDiff)}。`
-                : `距离省钱目标 ${fmtYuan(target)} 还差 ${fmtYuan(Math.abs(targetDiff))}。`}
+                ? `按计划能攒 ${fmtYuan(planSave)}，照现在节奏还能多攒 ${fmtYuan(targetDiff)}。`
+                : `按计划能攒 ${fmtYuan(planSave)}，照现在节奏会少 ${fmtYuan(Math.abs(targetDiff))}。`}
             </div>` : ''}
           ${fc.confidence === 'low' ? '<div class="hint" style="margin-top:4px;">记录满 5 天后预测会更准，当前仅供参考。</div>' : ''}
 

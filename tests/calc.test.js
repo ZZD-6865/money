@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 
 import {
   dailyCompliance, dailySeries, dailyTargetCents, dayStats, daysInMonth, elapsedDays, forecast,
-  monthKeyOf, monthLabel, monthStats, nextMonth, prevMonth, toDateStr, todayStr,
+  monthKeyOf, monthLabel, monthStats, nextMonth, plannedSaveCents, prevMonth, toDateStr, todayStr,
 } from '../src/calc.js';
 import { fmtAmount, parseAmountToCents } from '../src/format.js';
 
@@ -14,9 +14,8 @@ import { fmtAmount, parseAmountToCents } from '../src/format.js';
 function makeData({ settings = {}, entries = [], monthSnapshots = {} } = {}) {
   return {
     settings: {
-      limitMode: 'cap',
-      monthlyBaseCents: 100000, // 1000 元
-      savingsTargetCents: 0,
+      monthlyBaseCents: 100000, // 本月金额 1000 元
+      plannedSpendCents: 0,     // 本月计划花销
       carryOver: { enabled: true, allowNegative: true },
       carryOverrides: {},
       startBalanceCents: 0,
@@ -236,15 +235,17 @@ test('跨月边界归属正确（本地时区）', () => {
 
 /* ---------------- 12. 额度模式与当月快照 ---------------- */
 
-test('三种额度模式的换算', () => {
-  const cap = makeData({ settings: { limitMode: 'cap', monthlyBaseCents: 500000, savingsTargetCents: 100000 } });
-  assert.equal(monthStats(cap, '2026-10').limitCents, 500000);
+test('本月额度就是填的本月金额，计划花销不参与额度计算', () => {
+  const data = makeData({ settings: { monthlyBaseCents: 500000, plannedSpendCents: 380000 } });
+  assert.equal(monthStats(data, '2026-10').limitCents, 500000);
+  assert.equal(monthStats(data, '2026-10').balanceCents, 500000);
+});
 
-  const budget = makeData({ settings: { limitMode: 'budget', monthlyBaseCents: 500000, savingsTargetCents: 100000 } });
-  assert.equal(monthStats(budget, '2026-10').limitCents, 400000);
-
-  const income = makeData({ settings: { limitMode: 'income', monthlyBaseCents: 800000, savingsTargetCents: 300000 } });
-  assert.equal(monthStats(income, '2026-10').limitCents, 500000);
+test('预计攒下 = 本月金额 − 本月计划花销', () => {
+  assert.equal(plannedSaveCents({ monthlyBaseCents: 500000, plannedSpendCents: 380000 }), 120000);
+  assert.equal(plannedSaveCents({ monthlyBaseCents: 300000, plannedSpendCents: 400000 }), -100000);
+  assert.equal(plannedSaveCents({ monthlyBaseCents: 300000 }), 300000);
+  assert.equal(plannedSaveCents({}), 0);
 });
 
 test('当月额度快照优先于设置值（改设置不影响历史月）', () => {
@@ -280,14 +281,17 @@ test('每日额度：未开启时为 0，固定模式取设定值', () => {
   assert.equal(dailyTargetCents(missing, '2026-12'), 0);
 });
 
-test('每日额度：按月均摊 = 当月可用资金 ÷ 当月天数', () => {
+test('每日额度：按余额均摊 = 剩余余额 ÷ 剩余天数', () => {
   const data = makeData({
-    settings: { startMonth: '2026-10', daily: { enabled: true, mode: 'pace', capCents: 0 } },
+    settings: { startMonth: '2026-10', daily: { enabled: true, mode: 'balance', capCents: 0 } },
     entries: [entry('2026-10-05', 31000)],
   });
-  assert.equal(dailyTargetCents(data, '2026-10'), Math.round(100000 / 31));
-  // 11 月结转 69000 + 额度 100000，共 30 天
-  assert.equal(dailyTargetCents(data, '2026-11'), Math.round(169000 / 30));
+  // 10-15：（1000 − 310）元 ÷ 17 天（含今天）
+  assert.equal(dailyTargetCents(data, '2026-10', '2026-10-15'), Math.round(69000 / 17));
+  // 11 月是未来月份，退化为（结转 690 + 本月金额 1000）÷ 30 天
+  assert.equal(dailyTargetCents(data, '2026-11', '2026-10-15'), Math.round(169000 / 30));
+  // 历史月份同理按整月均摊
+  assert.equal(dailyTargetCents(data, '2026-09', '2026-10-15'), Math.round(100000 / 30));
 });
 
 test('单日进度：超支判定与剩余金额', () => {

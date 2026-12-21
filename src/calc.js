@@ -99,17 +99,16 @@ export function sumCents(list) {
 
 /* ---------------- 额度（本月可花 A） ---------------- */
 
-/**
- * 由设置推导当前额度：
- *   cap    → A = 上限
- *   budget → A = 月预算 − 省钱目标
- *   income → A = 月收入 − 省钱目标
- */
+/** 本月金额（这个月到手多少），也就是本月的额度 A */
 export function derivedLimitCents(settings) {
-  const base = Number(settings?.monthlyBaseCents) || 0;
-  const target = Number(settings?.savingsTargetCents) || 0;
-  if (settings?.limitMode === 'cap') return base;
-  return base - target;
+  return Number(settings?.monthlyBaseCents) || 0;
+}
+
+/** 预计攒下 = 本月金额 − 本月计划花销 */
+export function plannedSaveCents(settings) {
+  const amount = Number(settings?.monthlyBaseCents) || 0;
+  const planned = Math.max(0, Number(settings?.plannedSpendCents) || 0);
+  return amount - planned;
 }
 
 /** 某月实际生效的额度：优先用当月快照，否则用设置的推导值 */
@@ -260,25 +259,30 @@ export function forecast(data, monthKey, today = todayStr()) {
 
 /* ---------------- 每日花销额度 ---------------- */
 
-export const DAILY_MODE_FIXED = 'fixed'; // 固定额度：每天一样
-export const DAILY_MODE_PACE = 'pace';   // 按月均摊：可用资金 ÷ 当月天数
+export const DAILY_MODE_FIXED = 'fixed';     // 固定额度：每天一样
+export const DAILY_MODE_BALANCE = 'balance'; // 按余额均摊：余额 ÷ 剩余天数
 
 /**
- * 某月每天可花的额度（分）
+ * 每天最多花多少（分）
  *   未开启 → 0
- *   fixed  → 用户设定的固定值
- *   pace   → (上月结转 + 本月额度) ÷ 当月天数，额度或天数变化时自动跟着变
+ *   fixed   → 用户设定的固定值
+ *   balance → 当月：(上月结转 + 本月金额 − 已花) ÷ 剩余天数（含今天），每天自动重算
+ *             历史/未来月份：退化为 (上月结转 + 本月金额) ÷ 当月天数
  */
-export function dailyTargetCents(data, monthKey) {
+export function dailyTargetCents(data, monthKey, today = todayStr()) {
   const daily = data?.settings?.daily;
   if (!daily || daily.enabled !== true) return 0;
 
-  if (daily.mode === DAILY_MODE_PACE) {
+  if (daily.mode === DAILY_MODE_BALANCE) {
     const stats = monthStats(data, monthKey);
     const available = stats.carryInCents + stats.limitCents;
-    const days = daysInMonth(monthKey);
-    if (days <= 0 || available <= 0) return 0;
-    return Math.round(available / days);
+    const isCurrent = monthKeyOf(today) === monthKey;
+    const divisor = isCurrent
+      ? Math.max(1, daysInMonth(monthKey) - elapsedDays(monthKey, today) + 1)
+      : daysInMonth(monthKey);
+    const left = isCurrent ? available - stats.spentCents : available;
+    if (divisor <= 0) return 0;
+    return Math.round(left / divisor);
   }
 
   return Math.max(0, Math.round(Number(daily.capCents) || 0));
@@ -287,7 +291,7 @@ export function dailyTargetCents(data, monthKey) {
 /** 单日花销进度（用于「今日」页的额度仪表） */
 export function dayStats(data, dateStr, today = todayStr()) {
   const monthKey = monthKeyOf(dateStr);
-  const targetCents = dailyTargetCents(data, monthKey);
+  const targetCents = dailyTargetCents(data, monthKey, today);
   const spentCents = sumCents(entriesOnDate(data.entries, dateStr));
   const remainingCents = targetCents - spentCents;
 
@@ -306,7 +310,7 @@ export function dayStats(data, dateStr, today = todayStr()) {
 
 /** 当月每日达标情况，只统计已过天数 */
 export function dailyCompliance(data, monthKey, today = todayStr()) {
-  const targetCents = dailyTargetCents(data, monthKey);
+  const targetCents = dailyTargetCents(data, monthKey, today);
   const days = elapsedDays(monthKey, today);
   const series = dailySeries(data, monthKey).slice(0, days);
 

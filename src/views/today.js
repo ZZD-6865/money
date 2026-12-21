@@ -2,7 +2,8 @@
 
 import { addEntry, deleteEntry, getState, restoreEntry, updateEntry } from '../store.js';
 import {
-  dayStats, derivedLimitCents, entriesOnDate, forecast, monthKeyOf, monthStats, pad2, sumCents, todayStr,
+  dayStats, derivedLimitCents, entriesOnDate, forecast, monthKeyOf, monthStats, pad2, plannedSaveCents,
+  sumCents, todayStr,
 } from '../calc.js';
 import { esc, fmtYuan, parseAmountToCents, relativeDayCN } from '../format.js';
 import { toast } from '../ui.js';
@@ -22,7 +23,9 @@ export function renderToday(root) {
   if (draft.date > today) draft.date = today;
 
   const curMonth = monthKeyOf(today);
-  const limit = derivedLimitCents(state.settings);
+  const amount = derivedLimitCents(state.settings);
+  const planned = Math.max(0, Number(state.settings.plannedSpendCents) || 0);
+  const planSave = plannedSaveCents(state.settings);
   const categories = state.settings.categories || [];
   const dayEntries = entriesOnDate(state.entries, draft.date)
     .slice()
@@ -35,9 +38,9 @@ export function renderToday(root) {
 
   root.innerHTML = `
     <div class="stack">
-      ${limit <= 0 ? `
+      ${amount <= 0 ? `
         <div class="banner banner-info">
-          <span>还没设置本月可花额度，设置后才会显示"月底能省多少"。</span>
+          <span>还没填本月金额，填完才能算出能攒多少、每天最多花多少。</span>
           <a class="banner-btn" href="#/settings">去设置</a>
         </div>` : ''}
 
@@ -80,12 +83,18 @@ export function renderToday(root) {
       </section>
 
       <section class="card card-tight">
+        <div class="oline"><span>本月金额</span><b>${fmtYuan(amount)}</b></div>
+        <div class="oline"><span>计划花销</span><b>${fmtYuan(planned)}</b></div>
+        <div class="oline">
+          <span>预计攒下</span>
+          <b class="${planSave >= 0 ? 'text-accent' : 'text-warn'}">${fmtYuan(planSave)}</b>
+        </div>
         <div class="oline"><span>本月已花</span><b>${fmtYuan(month.spentCents)}</b></div>
         <div class="oline">
-          <span>预计月底能省下</span>
+          <span>照现在节奏，月底能攒下</span>
           <b class="${fc.predictedBalanceCents >= 0 ? 'text-accent' : 'text-warn'}">${fmtYuan(fc.predictedBalanceCents)}</b>
         </div>
-        <div class="oline"><span>还剩 ${fc.remainingDays} 天，每天可花</span><b>${fmtYuan(fc.dailyAllowanceCents)}</b></div>
+        <div class="oline"><span>还剩 ${fc.remainingDays} 天，每天最多花</span><b>${fmtYuan(fc.dailyAllowanceCents)}</b></div>
       </section>
     </div>
   `;
@@ -230,7 +239,7 @@ function dailyCardHTML(state, day, today, fc, dailyOn) {
       </section>`;
   }
 
-  const modeText = state.settings.daily.mode === 'pace' ? '按月均摊' : '固定额度';
+  const modeText = state.settings.daily.mode === 'fixed' ? '固定额度' : '按余额均摊';
   const pct = Math.min(1, Math.max(0, day.ratio));
   const overCents = day.spentCents - day.targetCents;
 

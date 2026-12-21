@@ -46,14 +46,13 @@ export function createDefaultState(now = new Date()) {
     version: SCHEMA_VERSION,
     settings: {
       currency: 'CNY',
-      limitMode: 'cap',              // cap | budget | income
-      monthlyBaseCents: 0,           // cap 模式下即「本月最多花多少」
-      savingsTargetCents: 0,         // 省钱目标（cap 模式下仅作参考线）
+      monthlyBaseCents: 0,           // 本月金额（这个月到手多少）
+      plannedSpendCents: 0,          // 本月计划花销（打算花多少）
       carryOver: { enabled: true, allowNegative: true },
       carryOverrides: {},            // { 'YYYY-MM': cents }
       daily: {                       // 每日花销额度
-        enabled: false,
-        mode: 'fixed',               // fixed 固定额度 | pace 按月均摊
+        enabled: true,
+        mode: 'balance',             // balance 按余额均摊 | fixed 固定额度
         capCents: 0,                 // fixed 模式下每天最多花多少
       },
       startBalanceCents: 0,          // 起始余额（第一个月的 carryIn）
@@ -89,8 +88,17 @@ function normalize(raw) {
   }
   state.settings.daily = { ...base.settings.daily, ...(raw.settings?.daily || {}) };
   state.settings.daily.enabled = state.settings.daily.enabled === true;
-  state.settings.daily.mode = state.settings.daily.mode === 'pace' ? 'pace' : 'fixed';
+  state.settings.daily.mode = state.settings.daily.mode === 'fixed' ? 'fixed' : 'balance';
   state.settings.daily.capCents = Math.max(0, Math.round(Number(state.settings.daily.capCents) || 0));
+
+  // 旧版「省钱目标」→「计划花销」：计划花销 = 本月金额 − 省钱目标
+  const legacyTarget = Number(raw.settings?.savingsTargetCents);
+  if (raw.settings?.plannedSpendCents === undefined && legacyTarget > 0) {
+    state.settings.plannedSpendCents = Math.max(0, (Number(state.settings.monthlyBaseCents) || 0) - legacyTarget);
+  }
+  state.settings.plannedSpendCents = Math.max(0, Math.round(Number(state.settings.plannedSpendCents) || 0));
+  delete state.settings.savingsTargetCents;
+  delete state.settings.limitMode;
   if (!Array.isArray(state.settings.categories) || !state.settings.categories.length) {
     state.settings.categories = [...DEFAULT_CATEGORIES];
   }
