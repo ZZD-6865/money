@@ -4,8 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  dailySeries, daysInMonth, elapsedDays, forecast, monthKeyOf, monthLabel, monthStats,
-  nextMonth, prevMonth, toDateStr, todayStr,
+  dailyCompliance, dailySeries, dailyTargetCents, dayStats, daysInMonth, elapsedDays, forecast,
+  monthKeyOf, monthLabel, monthStats, nextMonth, prevMonth, toDateStr, todayStr,
 } from '../src/calc.js';
 import { fmtAmount, parseAmountToCents } from '../src/format.js';
 
@@ -265,4 +265,66 @@ test('空数据与零额度不会产生 NaN', () => {
   assert.ok(Number.isFinite(f.daily));
   assert.equal(f.spentCents, 0);
   assert.equal(dailySeries(data, '2026-10').length, 31);
+});
+
+/* ---------------- 14. 每日花销额度 ---------------- */
+
+test('每日额度：未开启时为 0，固定模式取设定值', () => {
+  const off = makeData({ settings: { daily: { enabled: false, mode: 'fixed', capCents: 5000 } } });
+  assert.equal(dailyTargetCents(off, '2026-12'), 0);
+
+  const fixed = makeData({ settings: { daily: { enabled: true, mode: 'fixed', capCents: 5000 } } });
+  assert.equal(dailyTargetCents(fixed, '2026-12'), 5000);
+
+  const missing = makeData({});
+  assert.equal(dailyTargetCents(missing, '2026-12'), 0);
+});
+
+test('每日额度：按月均摊 = 当月可用资金 ÷ 当月天数', () => {
+  const data = makeData({
+    settings: { startMonth: '2026-10', daily: { enabled: true, mode: 'pace', capCents: 0 } },
+    entries: [entry('2026-10-05', 31000)],
+  });
+  assert.equal(dailyTargetCents(data, '2026-10'), Math.round(100000 / 31));
+  // 11 月结转 69000 + 额度 100000，共 30 天
+  assert.equal(dailyTargetCents(data, '2026-11'), Math.round(169000 / 30));
+});
+
+test('单日进度：超支判定与剩余金额', () => {
+  const data = makeData({
+    settings: { startMonth: '2026-12', daily: { enabled: true, mode: 'fixed', capCents: 5000 } },
+    entries: [entry('2026-12-18', 3000), entry('2026-12-18', 2500)],
+  });
+  const day = dayStats(data, '2026-12-18', '2026-12-18');
+  assert.equal(day.targetCents, 5000);
+  assert.equal(day.spentCents, 5500);
+  assert.equal(day.remainingCents, -500);
+  assert.equal(day.ratio, 1.1);
+  assert.equal(day.over, true);
+  assert.equal(day.isToday, true);
+
+  const quiet = dayStats(data, '2026-12-17', '2026-12-18');
+  assert.equal(quiet.spentCents, 0);
+  assert.equal(quiet.remainingCents, 5000);
+  assert.equal(quiet.over, false);
+  assert.equal(quiet.isToday, false);
+});
+
+test('当月达标统计只算已过天数', () => {
+  const data = makeData({
+    settings: { startMonth: '2026-12', daily: { enabled: true, mode: 'fixed', capCents: 5000 } },
+    entries: [
+      entry('2026-12-01', 3000),
+      entry('2026-12-02', 6000), // 超支
+      entry('2026-12-03', 5000), // 刚好达标
+      entry('2026-12-20', 9000), // 未到的日子不计
+    ],
+  });
+  const comp = dailyCompliance(data, '2026-12', '2026-12-03');
+  assert.equal(comp.days, 3);
+  assert.equal(comp.onTrack, 2);
+  assert.equal(comp.over, 1);
+  assert.equal(comp.spentCents, 14000);
+  assert.equal(comp.avgSpentCents, Math.round(14000 / 3));
+  assert.equal(comp.onTrackRatio, 2 / 3);
 });

@@ -2,8 +2,8 @@
 
 import { getState } from '../store.js';
 import {
-  dailySeries, forecast, monthHistory, monthLabel, monthStats, nowMonthKey,
-  shiftMonth, todayStr,
+  dailyCompliance, dailySeries, dailyTargetCents, forecast, monthHistory, monthLabel, monthStats,
+  nowMonthKey, shiftMonth, todayStr,
 } from '../calc.js';
 import { fmtPercent, fmtYuan } from '../format.js';
 
@@ -24,6 +24,8 @@ export function renderMonth(root) {
   const available = stats.carryInCents + stats.limitCents;
   const target = Number(state.settings.savingsTargetCents) || 0;
   const limitMissing = stats.limitCents <= 0;
+  const dailyTarget = dailyTargetCents(state, viewMonth);
+  const comp = dailyTarget > 0 ? dailyCompliance(state, viewMonth, today) : null;
 
   const timeRatio = fc.daysTotal > 0 ? fc.daysElapsed / fc.daysTotal : 0;
   const spendRatio = available > 0 ? stats.spentCents / available : (stats.spentCents > 0 ? 1 : 0);
@@ -134,9 +136,18 @@ export function renderMonth(root) {
       <section class="card">
         <h3 class="card-title">
           <span>每日支出</span>
-          <span>虚线为日均</span>
+          <span>虚线为日均${comp ? ' · 点线为日额度' : ''}</span>
         </h3>
         <div class="chart-wrap"><canvas id="chart"></canvas></div>
+        ${comp ? `
+          <div class="mini-stats">
+            <div class="mini-stat"><span>达标</span><b class="text-accent">${comp.onTrack} 天</b></div>
+            <div class="mini-stat"><span>超支</span><b class="${comp.over > 0 ? 'text-warn' : ''}">${comp.over} 天</b></div>
+            <div class="mini-stat"><span>日均</span><b>${fmtYuan(comp.avgSpentCents)}</b></div>
+          </div>
+          <div class="hint" style="margin-top:8px;">
+            每日额度 ${fmtYuan(dailyTarget)}，已过 ${comp.days} 天里有 ${comp.onTrack} 天没超标。
+          </div>` : ''}
       </section>
 
       <section class="card">
@@ -162,7 +173,7 @@ export function renderMonth(root) {
     }
   });
 
-  drawChart(wrap.querySelector('#chart'), dailySeries(state, viewMonth), fc.daily);
+  drawChart(wrap.querySelector('#chart'), dailySeries(state, viewMonth), fc.daily, dailyTarget);
 
   if (!resizeBound) {
     resizeBound = true;
@@ -173,7 +184,7 @@ export function renderMonth(root) {
         const canvas = document.getElementById('chart');
         if (!canvas) return;
         const st = getState();
-        drawChart(canvas, dailySeries(st, viewMonth), forecast(st, viewMonth).daily);
+        drawChart(canvas, dailySeries(st, viewMonth), forecast(st, viewMonth).daily, dailyTargetCents(st, viewMonth));
       }, 200);
     });
   }
@@ -197,7 +208,7 @@ function signedMoney(cents) {
   return cents > 0 ? `+ ${v}` : `− ${v}`;
 }
 
-function drawChart(canvas, series, avgCents) {
+function drawChart(canvas, series, avgCents, targetCents = 0) {
   if (!canvas) return;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const w = Math.max(120, canvas.clientWidth || 300);
@@ -217,7 +228,7 @@ function drawChart(canvas, series, avgCents) {
   const padTop = 14;
   const padBottom = 16;
   const innerH = h - padTop - padBottom;
-  const max = Math.max(1, ...series.map((s) => Math.max(0, s.cents)), avgCents || 0);
+  const max = Math.max(1, ...series.map((s) => Math.max(0, s.cents)), avgCents || 0, targetCents || 0);
   const n = series.length || 1;
   const slot = w / n;
   const barW = Math.max(2, Math.min(16, slot * 0.6));
@@ -250,6 +261,20 @@ function drawChart(canvas, series, avgCents) {
     ctx.save();
     ctx.setLineDash([4, 4]);
     ctx.strokeStyle = mutedColor;
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(w, y);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 每日额度点线
+  if (targetCents > 0) {
+    const y = baseY - (targetCents / max) * innerH;
+    ctx.save();
+    ctx.setLineDash([1.5, 3]);
+    ctx.strokeStyle = accent;
+    ctx.globalAlpha = 0.75;
     ctx.beginPath();
     ctx.moveTo(0, y);
     ctx.lineTo(w, y);

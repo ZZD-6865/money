@@ -258,6 +258,83 @@ export function forecast(data, monthKey, today = todayStr()) {
   };
 }
 
+/* ---------------- 每日花销额度 ---------------- */
+
+export const DAILY_MODE_FIXED = 'fixed'; // 固定额度：每天一样
+export const DAILY_MODE_PACE = 'pace';   // 按月均摊：可用资金 ÷ 当月天数
+
+/**
+ * 某月每天可花的额度（分）
+ *   未开启 → 0
+ *   fixed  → 用户设定的固定值
+ *   pace   → (上月结转 + 本月额度) ÷ 当月天数，额度或天数变化时自动跟着变
+ */
+export function dailyTargetCents(data, monthKey) {
+  const daily = data?.settings?.daily;
+  if (!daily || daily.enabled !== true) return 0;
+
+  if (daily.mode === DAILY_MODE_PACE) {
+    const stats = monthStats(data, monthKey);
+    const available = stats.carryInCents + stats.limitCents;
+    const days = daysInMonth(monthKey);
+    if (days <= 0 || available <= 0) return 0;
+    return Math.round(available / days);
+  }
+
+  return Math.max(0, Math.round(Number(daily.capCents) || 0));
+}
+
+/** 单日花销进度（用于「今日」页的额度仪表） */
+export function dayStats(data, dateStr, today = todayStr()) {
+  const monthKey = monthKeyOf(dateStr);
+  const targetCents = dailyTargetCents(data, monthKey);
+  const spentCents = sumCents(entriesOnDate(data.entries, dateStr));
+  const remainingCents = targetCents - spentCents;
+
+  return {
+    date: dateStr,
+    monthKey,
+    targetCents,
+    spentCents,
+    remainingCents,
+    ratio: targetCents > 0 ? spentCents / targetCents : 0,
+    over: targetCents > 0 && spentCents > targetCents,
+    isToday: dateStr === today,
+    isFuture: dateStr > today,
+  };
+}
+
+/** 当月每日达标情况，只统计已过天数 */
+export function dailyCompliance(data, monthKey, today = todayStr()) {
+  const targetCents = dailyTargetCents(data, monthKey);
+  const days = elapsedDays(monthKey, today);
+  const series = dailySeries(data, monthKey).slice(0, days);
+
+  let onTrack = 0;
+  let over = 0;
+  let spentTotal = 0;
+  let activeDays = 0;
+
+  for (const point of series) {
+    spentTotal += point.cents;
+    if (point.cents > 0) activeDays += 1;
+    if (targetCents <= 0) continue;
+    if (point.cents > targetCents) over += 1;
+    else onTrack += 1;
+  }
+
+  return {
+    targetCents,
+    days,
+    onTrack,
+    over,
+    activeDays,
+    spentCents: spentTotal,
+    avgSpentCents: days > 0 ? Math.round(spentTotal / days) : 0,
+    onTrackRatio: days > 0 ? onTrack / days : 0,
+  };
+}
+
 /** 当月逐日支出（用于柱状图），返回 [{day, cents}] */
 export function dailySeries(data, monthKey) {
   const D = daysInMonth(monthKey);

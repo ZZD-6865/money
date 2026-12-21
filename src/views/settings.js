@@ -3,11 +3,15 @@
 import {
   exportData, exportFileName, getState, importData, resetAll, setCarryOverride, updateSettings,
 } from '../store.js';
-import { derivedLimitCents, monthLabel, monthStats, nowMonthKey } from '../calc.js';
+import {
+  dailyTargetCents, dayStats, daysInMonth, derivedLimitCents, monthLabel, monthStats, nowMonthKey, todayStr,
+} from '../calc.js';
 import { fmtYuan, parseAmountToCents } from '../format.js';
 import { toast } from '../ui.js';
 
 let pendingImportMode = 'merge';
+
+const DAILY_PRESETS = [20, 30, 50, 100];
 
 const MODE_META = {
   cap: {
@@ -37,6 +41,15 @@ export function renderSettings(root) {
   const override = s.carryOverrides?.[curMonth];
   const backupHint = backupStatusText(s.lastBackupAt);
 
+  const daily = s.daily || { enabled: false, mode: 'fixed', capCents: 0 };
+  const isPace = daily.mode === 'pace';
+  const daysCount = daysInMonth(curMonth);
+  const available = stats.carryInCents + stats.limitCents;
+  const paceSuggest = available > 0 ? Math.round(available / daysCount) : 0;
+  const dailyCap = dailyTargetCents(state, curMonth);
+  const today = todayStr();
+  const dayNow = dayStats(state, today, today);
+
   root.innerHTML = `
     <div class="stack">
       <section class="card">
@@ -65,6 +78,55 @@ export function renderSettings(root) {
 
         <div class="field-desc">
           修改额度会影响本月及以后月份，历史月份保持原样。
+        </div>
+      </section>
+
+      <section class="card">
+        <h3 class="card-title">
+          <span>每日花销额度</span>
+          <span>${daily.enabled ? `${fmtYuan(dailyCap)} / 天` : '未开启'}</span>
+        </h3>
+
+        <div class="field">
+          <div class="field-label">
+            <span>开启每日花销额度</span>
+            <button class="switch" type="button" role="switch" data-toggle="dailyEnabled" aria-checked="${daily.enabled}"></button>
+          </div>
+          <div class="field-desc">开启后，「今日」页会用圆环显示今天花了多少、还能花多少，超支会标红提醒。</div>
+        </div>
+
+        <div class="field">
+          <span class="field-label">额度方式</span>
+          <div class="segmented">
+            <button type="button" data-daily-mode="fixed" aria-pressed="${!isPace}">固定额度</button>
+            <button type="button" data-daily-mode="pace" aria-pressed="${isPace}">按月均摊</button>
+          </div>
+          <div class="field-desc">
+            ${isPace
+              ? `本月可用资金 ${fmtYuan(available)} ÷ ${daysCount} 天 ≈ ${fmtYuan(paceSuggest)} / 天，额度或天数变了会自动重算。`
+              : '每天都用同一个上限，简单直接。'}
+          </div>
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="daily-cap-input">每天最多花（元）</label>
+          <input id="daily-cap-input" type="text" inputmode="decimal" placeholder="0.00"
+            value="${yuanInput(isPace ? dailyCap : daily.capCents)}"${isPace ? ' disabled' : ''} />
+          <div class="chips">
+            ${DAILY_PRESETS.map((v) => `<button class="chip" type="button" data-daily-preset="${v}">¥${v}</button>`).join('')}
+            ${paceSuggest > 0
+              ? `<button class="chip" type="button" data-act="suggest-daily">按本月额度建议 ${fmtYuan(paceSuggest)}</button>`
+              : ''}
+          </div>
+          <div class="field-desc">
+            ${!daily.enabled
+              ? '点一个常用金额，会立刻开启每日额度。'
+              : dailyCap > 0
+                ? `今天已花 ${fmtYuan(dayNow.spentCents)}，${dayNow.over
+                  ? `超出 ${fmtYuan(dayNow.spentCents - dailyCap)}`
+                  : `还剩 ${fmtYuan(dayNow.remainingCents)}`}。`
+                : '再填一个金额（或点上面的建议值），每日额度才会生效。'}
+          </div>
         </div>
       </section>
 
@@ -154,6 +216,7 @@ export function renderSettings(root) {
   const startMonthEl = wrap.querySelector('#start-month-input');
   const startBalanceEl = wrap.querySelector('#start-balance-input');
   const overrideEl = wrap.querySelector('#override-input');
+  const dailyCapEl = wrap.querySelector('#daily-cap-input');
   const fileEl = wrap.querySelector('#import-file');
   const rerender = () => renderSettings(root);
 
@@ -188,6 +251,19 @@ export function renderSettings(root) {
     toast('已保存');
   });
 
+  if (dailyCapEl) {
+    dailyCapEl.addEventListener('change', () => {
+      const cents = parseAmountToCents(dailyCapEl.value || '0');
+      if (cents === null || cents < 0) {
+        toast('请输入有效金额');
+        rerender();
+        return;
+      }
+      updateSettings({ daily: { capCents: cents, enabled: cents > 0 } });
+      toast(cents > 0 ? `每天最多花 ${fmtYuan(cents)}` : '每日额度已关闭');
+    });
+  }
+
   wrap.addEventListener('click', (ev) => {
     const modeBtn = ev.target.closest('[data-mode]');
     if (modeBtn) {
@@ -195,9 +271,38 @@ export function renderSettings(root) {
       return;
     }
 
+    const dailyModeBtn = ev.target.closest('[data-daily-mode]');
+    if (dailyModeBtn) {
+      updateSettings({ daily: { mode: dailyModeBtn.dataset.dailyMode } });
+      return;
+    }
+
+    const preset = ev.target.closest('[data-daily-preset]');
+    if (preset) {
+      const cents = Number(preset.dataset.dailyPreset) * 100;
+      updateSettings({ daily: { enabled: true, mode: 'fixed', capCents: cents } });
+      toast(`每天最多花 ${fmtYuan(cents)}`);
+      return;
+    }
+
     const toggle = ev.target.closest('[data-toggle]');
     if (toggle) {
-      if (toggle.dataset.toggle === 'carryEnabled') {
+      if (toggle.dataset.toggle === 'dailyEnabled') {
+        const cur = getState();
+        const enabled = !cur.settings.daily.enabled;
+        const patch = { enabled };
+        // 开启时若还没填金额，先按本月额度均摊填一个，避免开了却看不到效果
+        if (enabled && cur.settings.daily.mode !== 'pace' && Number(cur.settings.daily.capCents) <= 0) {
+          const month = nowMonthKey();
+          const monthNow = monthStats(cur, month);
+          const left = monthNow.carryInCents + monthNow.limitCents;
+          patch.capCents = left > 0 ? Math.round(left / daysInMonth(month)) : 0;
+        }
+        updateSettings({ daily: patch });
+        toast(enabled
+          ? (patch.capCents ? `每天最多花 ${fmtYuan(patch.capCents)}` : '每日花销额度已开启，再填个金额')
+          : '每日花销额度已关闭');
+      } else if (toggle.dataset.toggle === 'carryEnabled') {
         updateSettings({ carryOver: { enabled: !getState().settings.carryOver.enabled } });
       } else {
         updateSettings({ carryOver: { allowNegative: !getState().settings.carryOver.allowNegative } });
@@ -208,6 +313,20 @@ export function renderSettings(root) {
     const btn = ev.target.closest('[data-act]');
     if (!btn) return;
     const act = btn.dataset.act;
+
+    if (act === 'suggest-daily') {
+      const month = nowMonthKey();
+      const monthNow = monthStats(getState(), month);
+      const left = monthNow.carryInCents + monthNow.limitCents;
+      const cents = left > 0 ? Math.round(left / daysInMonth(month)) : 0;
+      if (cents <= 0) {
+        toast('先设置本月可花额度，再按额度均摊');
+        return;
+      }
+      updateSettings({ daily: { enabled: true, mode: 'fixed', capCents: cents } });
+      toast(`每天最多花 ${fmtYuan(cents)}`);
+      return;
+    }
 
     if (act === 'save-override') {
       const cents = parseAmountToCents(overrideEl.value || '0');

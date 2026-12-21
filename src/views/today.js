@@ -2,7 +2,7 @@
 
 import { addEntry, deleteEntry, getState, restoreEntry, updateEntry } from '../store.js';
 import {
-  derivedLimitCents, entriesOnDate, forecast, monthKeyOf, monthStats, pad2, sumCents, todayStr,
+  dayStats, derivedLimitCents, entriesOnDate, forecast, monthKeyOf, monthStats, pad2, sumCents, todayStr,
 } from '../calc.js';
 import { esc, fmtYuan, parseAmountToCents, relativeDayCN } from '../format.js';
 import { toast } from '../ui.js';
@@ -30,6 +30,8 @@ export function renderToday(root) {
   const dayTotal = sumCents(dayEntries);
   const fc = forecast(state, curMonth, today);
   const month = monthStats(state, curMonth);
+  const day = dayStats(state, draft.date, today);
+  const dailyOn = state.settings.daily?.enabled === true && day.targetCents > 0;
 
   root.innerHTML = `
     <div class="stack">
@@ -64,6 +66,8 @@ export function renderToday(root) {
           <input id="note-input" type="text" placeholder="备注（可选）" maxlength="30" value="${esc(draft.note)}" />
         </div>
       </section>
+
+      ${dailyCardHTML(state, day, today, fc, dailyOn)}
 
       <section class="card" id="day-card">
         <h3 class="card-title">
@@ -208,6 +212,63 @@ export function renderToday(root) {
     if (!editingId) amountEl.focus({ preventScroll: true });
   }
   firstRender = false;
+}
+
+/* ---------------- 每日花销额度卡片 ---------------- */
+
+function dailyCardHTML(state, day, today, fc, dailyOn) {
+  const title = `${relativeDayCN(day.date, today)}的花销额度`;
+
+  if (!dailyOn) {
+    return `
+      <section class="card card-tight daily-off">
+        <div class="daily-off-text">
+          <b>还没有每日花销额度</b>
+          <span>设定每天最多花多少，超支当场就能看见。</span>
+        </div>
+        <a class="btn btn-sm" href="#/settings">去设置</a>
+      </section>`;
+  }
+
+  const modeText = state.settings.daily.mode === 'pace' ? '按月均摊' : '固定额度';
+  const pct = Math.min(1, Math.max(0, day.ratio));
+  const overCents = day.spentCents - day.targetCents;
+
+  return `
+    <section class="card daily-card${day.over ? ' is-over' : ''}">
+      <h3 class="card-title">
+        <span>${title}</span>
+        <span class="badge ${day.over ? 'badge-warn' : 'badge-accent'}">${modeText}</span>
+      </h3>
+      <div class="daily-hero">
+        <div class="ring" role="img" aria-label="${title}：已花 ${fmtYuan(day.spentCents)}，每日额度 ${fmtYuan(day.targetCents)}">
+          <svg viewBox="0 0 120 120" aria-hidden="true">
+            <defs>
+              <linearGradient id="ring-grad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" style="stop-color:var(--accent-2)"></stop>
+                <stop offset="100%" style="stop-color:var(--accent)"></stop>
+              </linearGradient>
+            </defs>
+            <circle class="ring-track" cx="60" cy="60" r="52"></circle>
+            <circle class="ring-fill${day.over ? ' is-over' : ''}" cx="60" cy="60" r="52"
+              stroke="url(#ring-grad)" pathLength="100" stroke-dasharray="100"
+              stroke-dashoffset="${(100 - pct * 100).toFixed(2)}"></circle>
+          </svg>
+          <div class="ring-center">
+            <span class="ring-cap">${day.over ? '已超支' : '还能花'}</span>
+            <span class="ring-value${day.over ? ' text-warn' : ''}">${fmtYuan(Math.abs(day.remainingCents))}</span>
+          </div>
+        </div>
+        <div class="daily-side">
+          <div class="oline"><span>已花</span><b>${fmtYuan(day.spentCents)}</b></div>
+          <div class="oline"><span>每日额度</span><b>${fmtYuan(day.targetCents)}</b></div>
+          <div class="oline"><span>本月日均</span><b>${fmtYuan(Math.round(fc.naiveDaily))}</b></div>
+        </div>
+      </div>
+      ${day.over
+        ? `<div class="daily-note">超出 ${fmtYuan(overCents)}，相当于提前花掉了后面几天的额度。</div>`
+        : ''}
+    </section>`;
 }
 
 function rowHTML(e) {

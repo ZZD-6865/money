@@ -51,6 +51,11 @@ export function createDefaultState(now = new Date()) {
       savingsTargetCents: 0,         // 省钱目标（cap 模式下仅作参考线）
       carryOver: { enabled: true, allowNegative: true },
       carryOverrides: {},            // { 'YYYY-MM': cents }
+      daily: {                       // 每日花销额度
+        enabled: false,
+        mode: 'fixed',               // fixed 固定额度 | pace 按月均摊
+        capCents: 0,                 // fixed 模式下每天最多花多少
+      },
       startBalanceCents: 0,          // 起始余额（第一个月的 carryIn）
       startMonth: nowMonthKey(now),  // 结转账期的起点
       categories: [...DEFAULT_CATEGORIES],
@@ -82,6 +87,10 @@ function normalize(raw) {
   if (!state.settings.carryOverrides || typeof state.settings.carryOverrides !== 'object') {
     state.settings.carryOverrides = {};
   }
+  state.settings.daily = { ...base.settings.daily, ...(raw.settings?.daily || {}) };
+  state.settings.daily.enabled = state.settings.daily.enabled === true;
+  state.settings.daily.mode = state.settings.daily.mode === 'pace' ? 'pace' : 'fixed';
+  state.settings.daily.capCents = Math.max(0, Math.round(Number(state.settings.daily.capCents) || 0));
   if (!Array.isArray(state.settings.categories) || !state.settings.categories.length) {
     state.settings.categories = [...DEFAULT_CATEGORIES];
   }
@@ -232,8 +241,10 @@ export function updateSettings(patch, { clearSnapshotsFrom = null } = {}) {
     ...draft.settings,
     ...patch,
     carryOver: { ...draft.settings.carryOver, ...(patch.carryOver || {}) },
+    daily: { ...draft.settings.daily, ...(patch.daily || {}) },
   };
   if (!patch.carryOver) draft.settings.carryOver = cur.settings.carryOver;
+  if (!patch.daily) draft.settings.daily = cur.settings.daily;
 
   if (clearSnapshotsFrom) {
     for (const key of Object.keys(draft.monthSnapshots)) {
