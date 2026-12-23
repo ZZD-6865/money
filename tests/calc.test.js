@@ -294,6 +294,27 @@ test('每日额度：按余额均摊 = 剩余余额 ÷ 剩余天数', () => {
   assert.equal(dailyTargetCents(data, '2026-09', '2026-10-15'), Math.round(100000 / 30));
 });
 
+test('每日额度（按余额均摊）：只扣今天之前的花销，不重复扣今天', () => {
+  const data = makeData({
+    settings: { startMonth: '2026-12', daily: { enabled: true, mode: 'balance' } },
+    entries: [entry('2026-12-01', 20000), entry('2026-12-23', 30000)],
+  });
+  // 12-23：可用 1000 − 今天之前已花 200 = 800，剩余 9 天（含今天）
+  assert.equal(dailyTargetCents(data, '2026-12', '2026-12-23'), Math.round(80000 / 9));
+
+  const day = dayStats(data, '2026-12-23', '2026-12-23');
+  assert.equal(day.targetCents, Math.round(80000 / 9));
+  assert.equal(day.spentCents, 30000);
+  assert.equal(day.over, true); // 300 元 vs 约 88.89 元
+
+  // 余额已经花光时额度归零，不会算出负数
+  const broke = makeData({
+    settings: { startMonth: '2026-12', daily: { enabled: true, mode: 'balance' } },
+    entries: [entry('2026-12-01', 150000)],
+  });
+  assert.equal(dailyTargetCents(broke, '2026-12', '2026-12-23'), 0);
+});
+
 test('单日进度：超支判定与剩余金额', () => {
   const data = makeData({
     settings: { startMonth: '2026-12', daily: { enabled: true, mode: 'fixed', capCents: 5000 } },

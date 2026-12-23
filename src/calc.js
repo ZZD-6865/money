@@ -266,8 +266,9 @@ export const DAILY_MODE_BALANCE = 'balance'; // 按余额均摊：余额 ÷ 剩�
  * 每天最多花多少（分）
  *   未开启 → 0
  *   fixed   → 用户设定的固定值
- *   balance → 当月：(上月结转 + 本月金额 − 已花) ÷ 剩余天数（含今天），每天自动重算
- *             历史/未来月份：退化为 (上月结转 + 本月金额) ÷ 当月天数
+ *   balance → 当月：(上月结转 + 本月金额 − 今天之前已花) ÷ 剩余天数（含今天）
+ *             今天的钱要留给「今天已花」去比，所以不能提前扣掉，否则会重复计算
+ *             历史/未来月份：(上月结转 + 本月金额) ÷ 当月天数
  */
 export function dailyTargetCents(data, monthKey, today = todayStr()) {
   const daily = data?.settings?.daily;
@@ -276,13 +277,18 @@ export function dailyTargetCents(data, monthKey, today = todayStr()) {
   if (daily.mode === DAILY_MODE_BALANCE) {
     const stats = monthStats(data, monthKey);
     const available = stats.carryInCents + stats.limitCents;
-    const isCurrent = monthKeyOf(today) === monthKey;
-    const divisor = isCurrent
-      ? Math.max(1, daysInMonth(monthKey) - elapsedDays(monthKey, today) + 1)
-      : daysInMonth(monthKey);
-    const left = isCurrent ? available - stats.spentCents : available;
-    if (divisor <= 0) return 0;
-    return Math.round(left / divisor);
+    const days = daysInMonth(monthKey);
+    if (days <= 0) return 0;
+
+    if (monthKeyOf(today) !== monthKey) {
+      return Math.max(0, Math.round(available / days));
+    }
+
+    const spentBeforeToday = sumCents(
+      entriesInMonth(data.entries, monthKey).filter((e) => e.date < today),
+    );
+    const remainingDays = Math.max(1, days - elapsedDays(monthKey, today) + 1);
+    return Math.max(0, Math.round((available - spentBeforeToday) / remainingDays));
   }
 
   return Math.max(0, Math.round(Number(daily.capCents) || 0));

@@ -4,8 +4,8 @@ import {
   exportData, exportFileName, getState, importData, resetAll, setCarryOverride, updateSettings,
 } from '../store.js';
 import {
-  dailyTargetCents, derivedLimitCents, forecast, monthLabel, monthStats, nowMonthKey, plannedSaveCents,
-  todayStr,
+  dailyTargetCents, dayStats, derivedLimitCents, forecast, monthLabel, monthStats, nowMonthKey,
+  plannedSaveCents, todayStr,
 } from '../calc.js';
 import { fmtYuan, parseAmountToCents } from '../format.js';
 import { toast } from '../ui.js';
@@ -31,6 +31,7 @@ export function renderSettings(root) {
   const isFixed = daily.mode === 'fixed';
   const dailyCap = dailyTargetCents(state, curMonth, today);
   const dailySuggest = fc.dailyAllowanceCents;
+  const spentBeforeToday = Math.max(0, stats.spentCents - dayStats(state, today, today).spentCents);
 
   root.innerHTML = `
     <div class="stack">
@@ -99,14 +100,15 @@ export function renderSettings(root) {
           <div class="field-desc">
             ${isFixed
               ? '每天都用同一个上限，简单直接。'
-              : `（结转 ${fmtYuan(stats.carryInCents)} + 本月金额 ${fmtYuan(amount)} − 已花 ${fmtYuan(stats.spentCents)}）÷ 剩余 ${fc.remainingDays} 天 ≈ ${fmtYuan(dailySuggest)} / 天，每天自动重算。`}
+              : `今天额度 =（结转 ${fmtYuan(stats.carryInCents)} + 本月金额 ${fmtYuan(amount)} − 今天之前已花 ${fmtYuan(spentBeforeToday)}）÷ 剩余 ${fc.remainingDays} 天。今天花得越多，后面几天的额度就越小。`}
           </div>
         </div>
 
         <div class="field">
           <label class="field-label" for="daily-cap-input">每天最多花（元）</label>
-          <input id="daily-cap-input" type="text" inputmode="decimal" placeholder="0.00"
-            value="${yuanInput(isFixed ? daily.capCents : dailyCap)}"${isFixed ? '' : ' disabled'} />
+          <input id="daily-cap-input" type="text" inputmode="decimal"
+            placeholder="${isFixed ? '0.00' : (dailyCap > 0 ? (dailyCap / 100).toFixed(2) : '0.00')}"
+            value="${isFixed ? yuanInput(daily.capCents) : ''}" />
           <div class="chips">
             ${DAILY_PRESETS.map((v) => `<button class="chip" type="button" data-daily-preset="${v}">¥${v}</button>`).join('')}
             ${dailySuggest > 0
@@ -117,8 +119,8 @@ export function renderSettings(root) {
             ${!daily.enabled
               ? '点一个常用金额，会立刻开启每日额度（并切换为固定额度）。'
               : isFixed
-                ? '固定额度不随余额变化；想让它跟着余额自动调，选上面的「按余额均摊」。'
-                : '这个数字是根据余额和剩余天数算的，每天会自动变；想自己定就切到「固定额度」。'}
+                ? '固定额度不随余额变化；想让它跟着余额每天自动调，选上面的「按余额均摊」。'
+                : `现在按余额自动算：今天约 ${fmtYuan(dailyCap)}（灰字是算出来的值）。想自己定，直接在这里填数字，会切换成「固定额度」。`}
           </div>
         </div>
       </section>
@@ -246,14 +248,27 @@ export function renderSettings(root) {
 
   if (dailyCapEl) {
     dailyCapEl.addEventListener('change', () => {
-      const cents = parseAmountToCents(dailyCapEl.value || '0');
-      if (cents === null || cents < 0) {
+      const raw = dailyCapEl.value.trim();
+      const cur = getState();
+      if (!raw) {
+        // 清空：固定额度归零；均摊模式恢复显示自动算出来的值
+        if (cur.settings.daily.mode === 'fixed') {
+          updateSettings({ daily: { capCents: 0 } });
+          toast('已清空固定额度');
+        } else {
+          rerender();
+        }
+        return;
+      }
+      const cents = parseAmountToCents(raw);
+      if (cents === null || cents <= 0) {
         toast('请输入有效金额');
         rerender();
         return;
       }
-      updateSettings({ daily: { capCents: cents, enabled: cents > 0 } });
-      toast(cents > 0 ? `每天最多花 ${fmtYuan(cents)}` : '每日额度已关闭');
+      const switched = cur.settings.daily.mode !== 'fixed';
+      updateSettings({ daily: { enabled: true, mode: 'fixed', capCents: cents } });
+      toast(switched ? `已切换为固定额度 ${fmtYuan(cents)} / 天` : `每天最多花 ${fmtYuan(cents)}`);
     });
   }
 

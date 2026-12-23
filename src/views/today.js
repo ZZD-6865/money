@@ -34,7 +34,7 @@ export function renderToday(root) {
   const fc = forecast(state, curMonth, today);
   const month = monthStats(state, curMonth);
   const day = dayStats(state, draft.date, today);
-  const dailyOn = state.settings.daily?.enabled === true && day.targetCents > 0;
+  const dailyOn = state.settings.daily?.enabled === true && (day.targetCents > 0 || day.spentCents > 0);
 
   root.innerHTML = `
     <div class="stack">
@@ -229,13 +229,14 @@ function dailyCardHTML(state, day, today, fc, dailyOn) {
   const title = `${relativeDayCN(day.date, today)}的花销额度`;
 
   if (!dailyOn) {
+    const enabled = state.settings.daily?.enabled === true;
     return `
       <section class="card card-tight daily-off">
         <div class="daily-off-text">
-          <b>还没有每日花销额度</b>
-          <span>设定每天最多花多少，超支当场就能看见。</span>
+          <b>${enabled ? '还没有可用的每日额度' : '还没有每日花销额度'}</b>
+          <span>${enabled ? '先在设置里填好本月金额，这里才会显示今天最多花多少。' : '设定每天最多花多少，超支当场就能看见。'}</span>
         </div>
-        <a class="btn btn-sm" href="#/settings">去设置</a>
+        <a class="btn btn-sm" href="#/settings">${enabled ? '去填金额' : '去设置'}</a>
       </section>`;
   }
 

@@ -1,6 +1,6 @@
 // sw.js —— 离线缓存（应用外壳缓存优先，保证断网也能记账）
 
-const CACHE_NAME = 'zz-savings-v3';
+const CACHE_NAME = 'zz-savings-v5';
 
 const ASSETS = [
   './',
